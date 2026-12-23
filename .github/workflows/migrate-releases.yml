@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
-          import hashlib, json, os, pathlib, re, subprocess, tempfile, urllib.request
+          import hashlib, json, os, pathlib, re, subprocess, tempfile, urllib.request, time
           source = "scoutr2019/zono"
           dest = os.environ["DEST"]
           assert dest == "scoutr2019/zono-releases-stage"
@@ -29,7 +29,16 @@ jobs:
           def gh(*args):
               return subprocess.check_output(["gh", *args], text=True)
           def api(path):
-              return json.loads(gh("api", path))
+              sep="&" if "?" in path else "?"
+              return json.loads(gh("api", "-H","Cache-Control: no-cache",path+sep+"nonce="+str(time.time_ns())))
+          def mutate(method,path,payload):
+              return json.loads(subprocess.check_output(["gh","api","--method",method,path,"--input","-"],input=json.dumps(payload),text=True))
+          def wait_asset(path,name):
+              for _ in range(12):
+                  result=next((x for x in api(path)["assets"] if x["name"]==name),None)
+                  if result and result.get("digest"): return result
+                  time.sleep(2)
+              raise RuntimeError("Uploaded asset not visible: "+name)
           def public_api(path):
               with urllib.request.urlopen(urllib.request.Request("https://api.github.com/"+path, headers={"User-Agent":"Zono-release-migration"})) as response:
                   return json.load(response)
@@ -47,8 +56,9 @@ jobs:
                   notes=root/"notes.md"
                   notes.write_text(rel["body"] or "", encoding="utf-8")
                   if tag not in existing:
-                      gh("release","create",tag,"--repo",dest,"--target","main","--title",rel["name"] or tag,"--notes-file",str(notes),"--draft", *(["--prerelease"] if rel["prerelease"] else []))
-                  staged = next(x for x in api("repos/"+dest+"/releases?per_page=100") if x["tag_name"]==tag)
+                      staged=mutate("POST","repos/"+dest+"/releases",{"tag_name":tag,"target_commitish":"main","name":rel["name"] or tag,"body":rel["body"] or "","draft":True,"prerelease":rel["prerelease"]})
+                  else:
+                      staged=existing[tag]
                   release_path="repos/"+dest+"/releases/"+str(staged["id"])
                   actual = {a["name"]:a for a in staged["assets"]}
                   for asset in rel["assets"]:
@@ -64,12 +74,13 @@ jobs:
                           sha="sha256:"+hashlib.file_digest(f,"sha256").hexdigest()
                       assert not digest or sha==digest
                       gh("release","upload",tag,str(file),"--repo",dest)
-                      uploaded=next(a for a in api(release_path)["assets"] if a["name"]==name)
+                      uploaded=wait_asset(release_path,name)
                       assert uploaded["size"]==asset["size"] and uploaded.get("digest")==sha
                       print(tag,name,sha,flush=True)
                   verified=api(release_path)
                   assert {a["name"] for a in verified["assets"]}=={a["name"] for a in rel["assets"]}
-                  gh("release","edit",tag,"--repo",dest,"--draft=false", "--latest" if tag==latest else "--latest=false")
+                  if verified["draft"] or tag==latest:
+                      mutate("PATCH",release_path,{"draft":False,"make_latest":"true" if tag==latest else "false"})
           copied=api("repos/"+dest+"/releases?per_page=100")
           assert {r["tag_name"] for r in copied}=={r["tag_name"] for r in items}
           assert api("repos/"+dest+"/releases/latest")["tag_name"]==latest
