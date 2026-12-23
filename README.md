@@ -1,8 +1,12 @@
+<p align="center"><img src="images/zono-logo.png" alt="Zono" width="180"></p>
+
 # Zono
 
 **Your TV. Your movies. Your series. In one app.**
 
 Zono is a media player for Windows, Android TV and supported LG webOS televisions. Connect your own IPTV provider or playlist. Zono does not include channels, subscriptions or streams.
+
+<p align="center"><img src="images/zono-windows-01.jpg" alt="Zono for Windows" width="850"></p>
 
 ## Get Zono
 
