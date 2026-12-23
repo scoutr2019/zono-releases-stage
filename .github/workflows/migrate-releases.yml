@@ -1,0 +1,73 @@
+name: Copy verified public Zono downloads
+on:
+  push:
+    paths:
+      - .github/workflows/migrate-releases.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DEST: ${{ github.repository }}
+    steps:
+      - name: Copy published release assets, verify sizes and SHA-256
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, tempfile
+          source = "scoutr2019/zono"
+          dest = os.environ["DEST"]
+          assert dest == "scoutr2019/zono-releases-stage"
+          allowed = {"Zono.exe", "Zono-Setup.zip", "Zono-exe.zip", "Zono-TV.apk", "Zono-TV.ipk", "Zono.zip", "Zono-2_2_2.zip"}
+          def gh(*args):
+              return subprocess.check_output(["gh", *args], text=True)
+          def api(path):
+              return json.loads(gh("api", path))
+          items = [x for x in api("repos/"+source+"/releases?per_page=100") if not x["draft"]]
+          assert len(items) == 25, "Original release list changed; stop for review"
+          latest = api("repos/"+source+"/releases/latest")["tag_name"]
+          assert latest == "v2.7.1"
+          existing = {x["tag_name"]:x for x in api("repos/"+dest+"/releases?per_page=100")}
+          for rel in reversed(items):
+              tag = rel["tag_name"]
+              assert re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+|tv", tag)
+              assert all(x["name"] in allowed for x in rel["assets"])
+              with tempfile.TemporaryDirectory() as tmp:
+                  root=pathlib.Path(tmp)
+                  notes=root/"notes.md"
+                  notes.write_text(rel["body"] or "", encoding="utf-8")
+                  if tag not in existing:
+                      gh("release","create",tag,"--repo",dest,"--target","main","--title",rel["name"] or tag,"--notes-file",str(notes),"--draft", *(["--prerelease"] if rel["prerelease"] else []))
+                  staged = api("repos/"+dest+"/releases/tags/"+tag)
+                  actual = {a["name"]:a for a in staged["assets"]}
+                  for asset in rel["assets"]:
+                      name = asset["name"]
+                      file = root/name
+                      digest = asset.get("digest")
+                      if name in actual:
+                          assert actual[name]["size"] == asset["size"] and digest and actual[name].get("digest")==digest
+                          continue
+                      subprocess.run(["curl","--fail","--silent","--show-error","--location","--retry","3","--output",str(file),asset["browser_download_url"]],check=True)
+                      assert file.stat().st_size==asset["size"]
+                      with file.open("rb") as f:
+                          sha="sha256:"+hashlib.file_digest(f,"sha256").hexdigest()
+                      assert not digest or sha==digest
+                      gh("release","upload",tag,str(file),"--repo",dest)
+                      uploaded=next(a for a in api("repos/"+dest+"/releases/tags/"+tag)["assets"] if a["name"]==name)
+                      assert uploaded["size"]==asset["size"] and uploaded.get("digest")==sha
+                      print(tag,name,sha,flush=True)
+                  verified=api("repos/"+dest+"/releases/tags/"+tag)
+                  assert {a["name"] for a in verified["assets"]}=={a["name"] for a in rel["assets"]}
+                  gh("release","edit",tag,"--repo",dest,"--draft=false", "--latest" if tag==latest else "--latest=false")
+          copied=api("repos/"+dest+"/releases?per_page=100")
+          assert {r["tag_name"] for r in copied}=={r["tag_name"] for r in items}
+          assert api("repos/"+dest+"/releases/latest")["tag_name"]==latest
+          print("VERIFIED",len(items),"releases",sum(len(x["assets"]) for x in items),"assets")
+          PY
