@@ -21,7 +21,7 @@ jobs:
         shell: bash
         run: |
           python - <<'PY'
-          import hashlib, json, os, pathlib, re, subprocess, tempfile
+          import hashlib, json, os, pathlib, re, subprocess, tempfile, urllib.request
           source = "scoutr2019/zono"
           dest = os.environ["DEST"]
           assert dest == "scoutr2019/zono-releases-stage"
@@ -30,9 +30,12 @@ jobs:
               return subprocess.check_output(["gh", *args], text=True)
           def api(path):
               return json.loads(gh("api", path))
-          items = [x for x in api("repos/"+source+"/releases?per_page=100") if not x["draft"]]
+          def public_api(path):
+              with urllib.request.urlopen(urllib.request.Request("https://api.github.com/"+path, headers={"User-Agent":"Zono-release-migration"})) as response:
+                  return json.load(response)
+          items = [x for x in public_api("repos/"+source+"/releases?per_page=100") if not x["draft"]]
           assert len(items) == 25, "Original release list changed; stop for review"
-          latest = api("repos/"+source+"/releases/latest")["tag_name"]
+          latest = public_api("repos/"+source+"/releases/latest")["tag_name"]
           assert latest == "v2.7.1"
           existing = {x["tag_name"]:x for x in api("repos/"+dest+"/releases?per_page=100")}
           for rel in reversed(items):
@@ -45,7 +48,8 @@ jobs:
                   notes.write_text(rel["body"] or "", encoding="utf-8")
                   if tag not in existing:
                       gh("release","create",tag,"--repo",dest,"--target","main","--title",rel["name"] or tag,"--notes-file",str(notes),"--draft", *(["--prerelease"] if rel["prerelease"] else []))
-                  staged = api("repos/"+dest+"/releases/tags/"+tag)
+                  staged = next(x for x in api("repos/"+dest+"/releases?per_page=100") if x["tag_name"]==tag)
+                  release_path="repos/"+dest+"/releases/"+str(staged["id"])
                   actual = {a["name"]:a for a in staged["assets"]}
                   for asset in rel["assets"]:
                       name = asset["name"]
@@ -60,10 +64,10 @@ jobs:
                           sha="sha256:"+hashlib.file_digest(f,"sha256").hexdigest()
                       assert not digest or sha==digest
                       gh("release","upload",tag,str(file),"--repo",dest)
-                      uploaded=next(a for a in api("repos/"+dest+"/releases/tags/"+tag)["assets"] if a["name"]==name)
+                      uploaded=next(a for a in api(release_path)["assets"] if a["name"]==name)
                       assert uploaded["size"]==asset["size"] and uploaded.get("digest")==sha
                       print(tag,name,sha,flush=True)
-                  verified=api("repos/"+dest+"/releases/tags/"+tag)
+                  verified=api(release_path)
                   assert {a["name"] for a in verified["assets"]}=={a["name"] for a in rel["assets"]}
                   gh("release","edit",tag,"--repo",dest,"--draft=false", "--latest" if tag==latest else "--latest=false")
           copied=api("repos/"+dest+"/releases?per_page=100")
